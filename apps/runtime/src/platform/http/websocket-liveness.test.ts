@@ -199,7 +199,7 @@ describe('liveness on a real socket', () => {
         Effect.scoped(
           Effect.gen(function* () {
             const ws = yield* acquireBinaryWsConnection(socket);
-            yield* ws.sendBinary(frame);
+            yield* ws.sendBinary(frame, { compress: false });
             yield* ws.closed;
           }),
         ),

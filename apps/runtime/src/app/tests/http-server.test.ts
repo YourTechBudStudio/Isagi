@@ -270,6 +270,15 @@ test('the web build is served with the CSP, documents are rendered with the them
     assert.equal(asset.body, 'export {};');
     assert.equal(asset.headers['content-security-policy'], webUiContentSecurityPolicy);
     assert.notEqual(asset.headers['cache-control'], 'no-store');
+    writeFileSync(join(webRoot, 'assets', 'large.js'), 'export const a = 1;\n'.repeat(500));
+    const largeAsset = await server.inject({
+      method: 'GET',
+      url: '/assets/large.js',
+      headers: { 'accept-encoding': 'gzip' },
+    });
+    assert.equal(largeAsset.headers['content-encoding'], 'gzip');
+    assert.equal(largeAsset.headers['content-security-policy'], webUiContentSecurityPolicy);
+    assert.ok(largeAsset.rawPayload.byteLength < 1_000);
     for (const url of ['/', '/deep/path']) {
       const head = await server.inject({ method: 'HEAD', url });
       assert.equal(head.statusCode, 200, url);

@@ -68,6 +68,8 @@ export function registerContentEndpoint<Endpoint extends AnyApiContentEndpoint, 
   fastify.route({
     method: endpoint.method,
     url: `${apiBasePath}${endpoint.path}`,
+    // Keeps `Content-Length`, which download progress needs; most of these files are compressed already.
+    compress: false,
     handler: async (request, reply) => {
       const context: ApiRouteContext = { endpointId: endpoint.id, requestId: String(request.id) };
       const result = await runRouteRequest(

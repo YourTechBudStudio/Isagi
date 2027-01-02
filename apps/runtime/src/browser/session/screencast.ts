@@ -2,14 +2,24 @@ import { Clock, Duration, Effect, Fiber, Semaphore, type Scope } from 'effect';
 
 import { browserViewportBounds } from '@isagi/shared/contracts';
 
-import { SCREENCAST_ACK_INTERVAL_MS } from './frame-window.js';
+import { MOTION_DETAILS, type MotionDetail, type MotionDetailLevel } from './motion-detail.js';
 
 export const RENDER_SCALE = 2;
 export const SCREENCAST_SETTLE_MS = 200;
+/** Captured frames Chromium may be encoding or sending at once. It drops any beyond this. */
+export const SCREENCAST_FRAMES_IN_FLIGHT = 6;
+/** How long a reduced frame nobody asked for waits for a second one before its still is taken. */
+export const HELD_FRAME_MS = 50;
+/** A change this soon after the viewer did something is probably the answer to it. */
+export const INTERACTION_MS = 1_000;
+/** Frames without a settle between them before the page counts as moving rather than changing once. */
+export const MOTION_AFTER_FRAMES = 4;
 export const STILL_TIMEOUT_MS = 3_000;
 export const CDP_CONTROL_TIMEOUT_MS = 1_500;
 /** Bounds one input command, so input to a page paused in DevTools never hangs its handler. */
 export const INPUT_TIMEOUT_MS = 3_000;
+/** Scrolls and pointer moves the page may be handling at once. */
+export const MAX_UNANSWERED_MOTION = 4;
 export const DEFAULT_QUALITY = 70;
 export const RESIZE_DEBOUNCE_MS = 100;
 export const MAX_FRAME_WIDTH = browserViewportBounds.width.maximum * RENDER_SCALE;
@@ -86,16 +96,10 @@ export function editingCommand(key: string, modifiers: number): readonly string[
 
 export interface ScreencastFramePayload {
   readonly data: Uint8Array;
-  /** Release Chromium's screencast slot (ref-counted across viewers and paced at >= 33 ms). */
-  readonly ack: Effect.Effect<void>;
 }
 
 export interface ScreencastBackend {
-  readonly startScreencast: (options: {
-    readonly maxWidth: number;
-    readonly maxHeight: number;
-    readonly quality: number;
-  }) => Effect.Effect<void>;
+  readonly startScreencast: (options: ScreencastCapture) => Effect.Effect<void>;
   readonly stopScreencast: () => Effect.Effect<void>;
   readonly ackScreencastFrame: (sessionId: number) => Effect.Effect<void>;
   readonly captureScreenshot: (quality: number) => Effect.Effect<Uint8Array | null>;
@@ -105,6 +109,11 @@ export interface ScreencastConfig {
   readonly maxWidth: number;
   readonly maxHeight: number;
   readonly quality: number;
+}
+
+/** What Chromium is asked for. */
+export interface ScreencastCapture extends ScreencastConfig {
+  readonly everyNthFrame: 1 | 2;
 }
 
 export interface ScreencastController {
@@ -117,9 +126,31 @@ export interface ScreencastController {
     options?: { readonly restart?: boolean },
   ) => Effect.Effect<void>;
   readonly stop: () => Effect.Effect<void>;
+  /** Notes that the viewer pointed, pressed, scrolled or typed: what changes next is shown as early as possible. */
+  readonly noteInput: () => Effect.Effect<void>;
+  /** Bounds the frames Chromium streams. */
+  readonly setMotionDetail: (level: MotionDetailLevel) => Effect.Effect<void>;
   readonly onScreencastFrame: (data: Uint8Array, sessionId: number) => Effect.Effect<void>;
   readonly pushCrispStill: (quality?: number) => Effect.Effect<void>;
 }
+
+/** `config` within `detail`, in the same shape. */
+export function captureInMotion(config: ScreencastConfig, detail: MotionDetail): ScreencastCapture {
+  const scale = Math.min(1, Math.sqrt(detail.maxPixels / (config.maxWidth * config.maxHeight)));
+  return {
+    maxWidth: Math.max(1, Math.round(config.maxWidth * scale)),
+    maxHeight: Math.max(1, Math.round(config.maxHeight * scale)),
+    quality: Math.min(config.quality, detail.quality),
+    everyNthFrame: detail.everyNthFrame,
+  };
+}
+
+const sameCapture = (a: ScreencastCapture | null, b: ScreencastCapture): boolean =>
+  a !== null &&
+  a.maxWidth === b.maxWidth &&
+  a.maxHeight === b.maxHeight &&
+  a.quality === b.quality &&
+  a.everyNthFrame === b.everyNthFrame;
 
 function bytesEqual(a: Uint8Array | null, b: Uint8Array): boolean {
   if (a === null || a.byteLength !== b.byteLength) return false;
@@ -127,18 +158,32 @@ function bytesEqual(a: Uint8Array | null, b: Uint8Array): boolean {
 }
 
 /**
- * Drives `Page.startScreencast`, 33 ms ACK pacing, and 200 ms post-motion crisp stills for one
- * live browser target. All background fibers live in `scope`, so closing the target interrupts
+ * Drives `Page.startScreencast` and the crisp stills for one live browser target.
+ *
+ * Chromium takes about 8 ms per million pixels to hand over a frame, so what it streams stays within the motion budget
+ * even at rest, and stills bring the page to full size. Reduced frames go out at once when they answer the viewer's input
+ * or belong to motion. A lone one, such as a caret blinking, is held back for its still, so a page at rest never blurs.
+ *
+ * Chromium's frames are acknowledged on arrival: its compositor already stops at 60 a second, and each viewer's
+ * frame window drops what that viewer cannot take. All background fibers live in `scope`, so closing the target interrupts
  * any pending settle still cleanly.
  */
 export function createScreencastController(
   scope: Scope.Scope,
   backend: ScreencastBackend,
-  deliverFrame: (frame: ScreencastFramePayload) => number,
+  deliverFrame: (frame: ScreencastFramePayload) => void,
 ): ScreencastController {
   let active = false;
   let config: ScreencastConfig | null = null;
-  let nextAckAt = 0;
+  /** What Chromium captures now: `config` within the motion detail. */
+  let captured: ScreencastCapture | null = null;
+  let motionDetail: MotionDetailLevel = 0;
+  let reduced = false;
+  let moving = false;
+  let lastInputAt = Number.NEGATIVE_INFINITY;
+  /** A reduced frame not shown yet, because its still will replace it. */
+  let heldFrame: Uint8Array | null = null;
+  let framesSinceSettle = 0;
   let lastRawScreencastFrame: Uint8Array | null = null;
   let lastDeliveredFrame: Uint8Array | null = null;
   let settleFiber: Fiber.Fiber<void, never> | null = null;
@@ -165,10 +210,59 @@ export function createScreencastController(
         Effect.map((opt) => (opt._tag === 'Some' ? opt.value : null)),
         Effect.catch(() => Effect.succeed(null)),
       );
-      if (!active || !bytes || bytes.byteLength === 0) return;
-      if (bytesEqual(lastDeliveredFrame, bytes)) return;
-      lastDeliveredFrame = bytes;
-      deliverFrame({ data: bytes, ack: Effect.void });
+      if (!active) return;
+      const frame = bytes && bytes.byteLength > 0 ? bytes : heldFrame;
+      heldFrame = null;
+      if (!frame || bytesEqual(lastDeliveredFrame, frame)) return;
+      lastDeliveredFrame = frame;
+      deliverFrame({ data: frame });
+    });
+
+  const captureFor = (full: ScreencastConfig): ScreencastCapture => {
+    const capture = captureInMotion(full, MOTION_DETAILS[motionDetail]);
+    reduced = !sameCapture(capture, { ...full, everyNthFrame: capture.everyNthFrame });
+    // Skipping frames would lose the only one a page at rest may ever draw.
+    return moving ? capture : { ...capture, everyNthFrame: 1 };
+  };
+
+  /** Brings Chromium's capture in line with the motion detail, if it differs. */
+  const syncCapture = (): Effect.Effect<void> =>
+    lifecycleLock.withPermits(1)(
+      Effect.suspend(() => {
+        if (!active || config === null) return Effect.void;
+        const next = captureFor(config);
+        if (sameCapture(captured, next)) return Effect.void;
+        captured = next;
+        // Uninterrupted, or a stop without its start would freeze the picture.
+        return backend
+          .stopScreencast()
+          .pipe(Effect.andThen(backend.startScreencast(next)), Effect.uninterruptible);
+      }),
+    );
+
+  const setMotionDetail = (level: MotionDetailLevel): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (motionDetail === level) return Effect.void;
+      motionDetail = level;
+      return syncCapture();
+    });
+
+  const noteInput = (): Effect.Effect<void> =>
+    Effect.map(Clock.currentTimeMillis, (now) => {
+      lastInputAt = now;
+    });
+
+  /** Sharpens a page that stopped changing. */
+  const settle = (quality: number): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      yield* Effect.sleep(Duration.millis(heldFrame ? HELD_FRAME_MS : SCREENCAST_SETTLE_MS));
+      framesSinceSettle = 0;
+      if (moving) {
+        moving = false;
+        // Its own fiber: a frame from the restarted capture reschedules, and so interrupts, this one.
+        yield* syncCapture().pipe(Effect.forkIn(scope));
+      }
+      yield* captureAndDeliverStill(quality);
     });
 
   const scheduleSettleStill = (): Effect.Effect<void> =>
@@ -178,11 +272,7 @@ export function createScreencastController(
         settleFiber = null;
       }
       const quality = config?.quality ?? DEFAULT_QUALITY;
-      const fiber = yield* Effect.sleep(Duration.millis(SCREENCAST_SETTLE_MS)).pipe(
-        Effect.andThen(captureAndDeliverStill(quality)),
-        Effect.forkIn(scope),
-      );
-      settleFiber = fiber;
+      settleFiber = yield* settle(quality).pipe(Effect.forkIn(scope));
     });
 
   const pushCrispStill = (quality = config?.quality ?? DEFAULT_QUALITY): Effect.Effect<void> =>
@@ -213,9 +303,13 @@ export function createScreencastController(
         }
         active = true;
         config = nextConfig;
+        moving = false;
+        heldFrame = null;
+        captured = captureFor(nextConfig);
+        framesSinceSettle = 0;
         lastRawScreencastFrame = null;
         lastDeliveredFrame = null;
-        yield* backend.startScreencast(nextConfig);
+        yield* backend.startScreencast(captured);
         yield* pushCrispStill(nextConfig.quality);
       }),
     );
@@ -227,6 +321,9 @@ export function createScreencastController(
         if (!active) return;
         active = false;
         config = null;
+        captured = null;
+        moving = false;
+        heldFrame = null;
         lastRawScreencastFrame = null;
         lastDeliveredFrame = null;
         yield* backend.stopScreencast();
@@ -235,64 +332,27 @@ export function createScreencastController(
 
   const onScreencastFrame = (data: Uint8Array, sessionId: number): Effect.Effect<void> =>
     Effect.gen(function* () {
-      if (!active) {
-        yield* backend.ackScreencastFrame(sessionId);
-        return;
-      }
-
-      let remaining = 0;
-      let acked = false;
-      const sendPacedAck = Effect.gen(function* () {
-        if (acked) return;
-        acked = true;
-        // Reserve the next 33 ms ACK slot synchronously before sleeping so concurrent ACKs
-        // are serialized at ~30 fps instead of computing the same wait and firing together.
-        const now = yield* Clock.currentTimeMillis;
-        const ackAt = Math.max(now, nextAckAt);
-        nextAckAt = ackAt + SCREENCAST_ACK_INTERVAL_MS;
-        const waitMs = ackAt - now;
-        if (waitMs > 0) {
-          yield* Effect.sleep(Duration.millis(waitMs));
-        }
-        yield* backend.ackScreencastFrame(sessionId);
-      });
-
-      // Drop byte-identical screencast frames (including Chromium echoes triggered by
-      // `captureScreenshot` on an idle page) while still acking Chromium on a forked fiber
-      // so the shared event queue never sleeps inline on duplicate frames.
-      if (bytesEqual(lastRawScreencastFrame, data)) {
-        yield* Effect.forkIn(sendPacedAck, scope);
-        return;
-      }
-
+      // Forked, so the event queue this runs on never waits for Chromium's answer.
+      yield* backend.ackScreencastFrame(sessionId).pipe(Effect.forkIn(scope));
+      // Chromium repeats a frame after `captureScreenshot` on an idle page.
+      if (!active || bytesEqual(lastRawScreencastFrame, data)) return;
       lastRawScreencastFrame = data;
-      lastDeliveredFrame = data;
-
-      const releaseOne = Effect.suspend(() => {
-        remaining -= 1;
-        if (remaining > 0) return Effect.void;
-        return sendPacedAck;
-      });
-
-      let delivered = 0;
-      let deferredCount = 0;
-      let dispatching = true;
-      const wrappedAck = Effect.suspend(() => {
-        if (dispatching) {
-          return Effect.sync(() => {
-            deferredCount += 1;
-          });
-        }
-        return releaseOne;
-      });
-
-      delivered = deliverFrame({ data, ack: wrappedAck });
-      dispatching = false;
-      remaining = delivered - deferredCount;
-      if (remaining <= 0) {
-        yield* sendPacedAck;
+      const now = yield* Clock.currentTimeMillis;
+      const expected =
+        framesSinceSettle > 0 || heldFrame !== null || now - lastInputAt < INTERACTION_MS;
+      if (reduced && lastDeliveredFrame !== null && !expected) {
+        heldFrame = data;
+        yield* scheduleSettleStill();
+        return;
       }
-
+      heldFrame = null;
+      lastDeliveredFrame = data;
+      deliverFrame({ data });
+      framesSinceSettle += 1;
+      if (!moving && framesSinceSettle >= MOTION_AFTER_FRAMES) {
+        moving = true;
+        yield* syncCapture().pipe(Effect.forkIn(scope));
+      }
       yield* scheduleSettleStill();
     });
 
@@ -308,6 +368,8 @@ export function createScreencastController(
     },
     start,
     stop,
+    noteInput,
+    setMotionDetail,
     onScreencastFrame,
     pushCrispStill,
   };

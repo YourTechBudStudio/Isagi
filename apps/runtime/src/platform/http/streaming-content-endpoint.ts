@@ -45,6 +45,8 @@ export function registerStreamingContentEndpoint<Endpoint extends AnyApiContentE
   fastify.route({
     method: endpoint.method,
     url: `${apiBasePath}${endpoint.path}`,
+    // Compressing would hold back what has been streamed so far.
+    compress: false,
     handler: async (request, reply) => {
       const context: ApiRouteContext = { endpointId: endpoint.id, requestId: String(request.id) };
       // Owned here rather than inside the request fiber, so whatever ends that fiber, the code

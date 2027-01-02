@@ -17,6 +17,7 @@ import { BROWSER_STREAM_CLOSE_CODES, type BrowserViewportState } from '@isagi/sh
 import { InternalEvents } from '../../platform/events/index.js';
 import {
   acquireBinaryWsConnection,
+  webSocketServerOptions,
   installAllowedOrigins,
   type BinaryWebSocketLike,
   type RouteRuntime,
@@ -32,12 +33,21 @@ import { registerBrowserRoutes } from '../api.js';
 import { BrowserHostSetupRequired, BrowserLaunchFailed, BrowserRejected } from '../errors.js';
 import {
   makeFrameWindow,
+  MAX_FRAMES_IN_FLIGHT,
   MAX_SOCKET_BUFFER_BYTES,
-  SCREENCAST_ACK_INTERVAL_MS,
+  MAX_UNSENT_FRAME_BYTES,
 } from '../session/frame-window.js';
+import { makeMotionDetailTracker, MOTION_DETAILS } from '../session/motion-detail.js';
 import { presetViewport } from '../session/presets.js';
 import { BrowserRepository } from '../session/repository.js';
-import { createScreencastController, shouldFreezeTarget } from '../session/screencast.js';
+import {
+  captureInMotion,
+  createScreencastController,
+  MOTION_AFTER_FRAMES,
+  SCREENCAST_SETTLE_MS,
+  type ScreencastController,
+  shouldFreezeTarget,
+} from '../session/screencast.js';
 import { BrowserService, durableTargetId } from '../session/service.js';
 import {
   BrowserTargetDriver,
@@ -317,7 +327,7 @@ test('acquireBinaryWsConnection ignores client binary frames and supports binary
     },
     bufferedAmount: 42,
     ping: () => {},
-    send: (data) => sent.push(data),
+    send: (data: string | Uint8Array) => sent.push(data),
     close: (code, reason) => {
       readyState = 3;
       closedWith = {
@@ -340,7 +350,7 @@ test('acquireBinaryWsConnection ignores client binary frames and supports binary
         const ws = yield* acquireBinaryWsConnection(fakeSocket);
         assert.equal(yield* ws.bufferedAmount, 42);
         yield* ws.sendJson({ type: 'state' });
-        yield* ws.sendBinary(new Uint8Array([1, 2, 3]));
+        yield* ws.sendBinary(new Uint8Array([1, 2, 3]), { compress: false });
         // Binary client messages are ignored; text messages are queued.
         emitter.emit('message', Buffer.from([0xff, 0xd8]), true);
         emitter.emit('message', Buffer.from('{"type":"ack"}'), false);
@@ -358,38 +368,208 @@ test('acquireBinaryWsConnection ignores client binary frames and supports binary
   assert.equal(terminated, true);
 });
 
-test('makeFrameWindow measures latency probe and switches between slow (1-in-flight) and fast links', () => {
+/**
+ * Sixty frames a second into a window over a link that carries one frame every `serviceMs` and delays each by `delayMs`.
+ * Returns how many arrived in the last second and how long the last of them took.
+ */
+function simulateLink(serviceMs: number, delayMs: number) {
   const win = makeFrameWindow();
-  assert.equal(win.idle(), true);
-  assert.equal(win.fast(), false);
-  assert.equal(win.canSend(100), true);
+  const arrivals: Array<{ readonly at: number; readonly sentAt: number }> = [];
+  const arrived: Array<{ readonly at: number; readonly tookMs: number }> = [];
+  let linkFreeAt = 0;
+  for (let now = 0; now < 10_000; now++) {
+    while (arrivals[0] && arrivals[0].at <= now) {
+      const { at, sentAt } = arrivals.shift()!;
+      win.acked(now);
+      arrived.push({ at, tookMs: at - sentAt });
+    }
+    if (now % 17 === 0 && win.canSend(0)) {
+      win.sent(now);
+      linkFreeAt = Math.max(linkFreeAt, now) + serviceMs;
+      arrivals.push({ at: linkFreeAt + delayMs, sentAt: now });
+    }
+  }
+  const recent = arrived.filter(({ at }) => at >= 9_000);
+  return { fps: recent.length, slowestMs: Math.max(...recent.map(({ tookMs }) => tookMs)) };
+}
 
-  // Send 0-byte probe + frame 1 at t=100; probe acks at t=110 (RTT=10ms), frame acks at t=120 (transfer=10ms <= 33ms)
-  win.sent(100, true);
-  win.sent(100, false);
-  assert.equal(win.idle(), false);
-  assert.equal(win.canSend(105), false); // slow link: strictly 1 frame in flight
-  assert.equal(win.acked(110), 'probe');
-  assert.equal(win.acked(120), 'frame');
-  assert.equal(win.fast(), false); // needs FRAMES_TO_SWITCH (2) consecutive frames
-
-  // Frame 2: fast again -> switches to fast
-  win.sent(130, true);
-  win.sent(130, false);
-  assert.equal(win.acked(140), 'probe');
-  assert.equal(win.acked(150), 'frame');
-  assert.equal(win.fast(), true);
-
-  // Now fast link can pipeline multiple frames up to MAX_FRAMES_IN_FLIGHT
-  win.sent(160, false);
-  assert.equal(win.canSend(165), true);
-
-  // Two slow frames (transfer > SCREENCAST_ACK_INTERVAL_MS) switch back to slow
-  assert.equal(win.acked(160 + 10 + SCREENCAST_ACK_INTERVAL_MS + 20), 'frame');
-  win.sent(300, false);
-  assert.equal(win.acked(300 + 10 + SCREENCAST_ACK_INTERVAL_MS + 25), 'frame');
-  assert.equal(win.fast(), false);
+test('makeFrameWindow overlaps frames for 60 fps however long the trip, and barely queues on a slow link', () => {
+  const near = simulateLink(5, 30);
+  assert.ok(near.fps >= 58, `near: ${near.fps}`);
+  const far = simulateLink(5, 200);
+  assert.ok(far.fps >= 58, `far: ${far.fps}`);
+  // Carries about 10 frames a second. The window may queue a frame or two behind it, never a window of them.
+  const slow = simulateLink(100, 10);
+  assert.ok(slow.fps >= 8, `slow: ${slow.fps}`);
+  assert.ok(slow.slowestMs <= 3 * 100, `slow: ${slow.slowestMs} ms`);
 });
+
+test('makeFrameWindow bounds the frames in flight, ignores stray acks, and waits while bytes pile up unsent', () => {
+  const win = makeFrameWindow();
+  win.acked(1);
+  let inFlight = 0;
+  for (let round = 0; round < 50; round++) {
+    while (win.canSend(0)) {
+      win.sent(round);
+      inFlight += 1;
+    }
+    win.acked(round + 1);
+    inFlight -= 1;
+  }
+  assert.ok(inFlight < MAX_FRAMES_IN_FLIGHT);
+  assert.equal(win.canSend(MAX_UNSENT_FRAME_BYTES + 1), false);
+  assert.equal(win.canSend(0), true);
+  for (; inFlight > 0; inFlight--) win.acked(51);
+  assert.equal(win.canSend(MAX_UNSENT_FRAME_BYTES + 1), true, 'an acknowledgement must follow');
+});
+
+test('motion detail coarsens for a viewer that drops frames and retries a finer level less often each time', () => {
+  const tracker = makeMotionDetailTracker();
+  let now = 0;
+  const run = (seconds: number, dropsAt: (level: number) => boolean) => {
+    const levels: number[] = [];
+    for (let i = 0; i < seconds * 60; i++) {
+      now += 1_000 / 60;
+      const level = tracker.frame(now, i % 2 === 0 && dropsAt(levels.at(-1) ?? 0));
+      if (levels.at(-1) !== level) levels.push(level);
+    }
+    return levels;
+  };
+  assert.deepEqual(
+    run(3, () => false),
+    [0],
+  );
+  // A link that carries only level 1.
+  const first = run(20, (level) => level === 0);
+  const second = run(20, (level) => level === 0);
+  assert.equal(first.at(-1), 1);
+  assert.ok(first.filter((level) => level === 0).length >= 2, 'the finer level is tried again');
+  assert.ok(second.length < first.length, `${second.length} switches after ${first.length}`);
+  assert.equal(Math.max(...first, ...second), 1);
+});
+
+test('motion detail does not judge the link by single changes of a resting page', () => {
+  const tracker = makeMotionDetailTracker();
+  for (let i = 0; i < 400; i++) assert.equal(tracker.frame(i * 500, true), 0);
+});
+
+test('captureInMotion keeps the shape, never enlarges, and never raises the quality', () => {
+  const small = { maxWidth: 2560, maxHeight: 1600, quality: 70 };
+  assert.deepEqual(captureInMotion(small, MOTION_DETAILS[0]), { ...small, everyNthFrame: 1 });
+  const large = captureInMotion(
+    { maxWidth: 3840, maxHeight: 2160, quality: 60 },
+    MOTION_DETAILS[0],
+  );
+  assert.ok(large.maxWidth * large.maxHeight <= MOTION_DETAILS[0].maxPixels * 1.001);
+  assert.ok(Math.abs(large.maxWidth / large.maxHeight - 16 / 9) < 0.002);
+  assert.equal(large.quality, 60);
+});
+
+async function withScreencast(
+  use: (harness: {
+    readonly controller: ScreencastController;
+    /** Capture commands since the last look. */
+    readonly calls: string[];
+    /** What viewers were sent: `frame N` for the Nth capture, `still N`. */
+    readonly shown: string[];
+    readonly frames: (count: number, everyMs: number) => Effect.Effect<void>;
+  }) => Effect.Effect<void>,
+  screenshot: (still: number) => Uint8Array | null = (still) => new Uint8Array([1, still]),
+) {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const calls: string[] = [];
+        const shown: string[] = [];
+        let stills = 0;
+        let sequence = 0;
+        const controller = createScreencastController(
+          yield* Effect.scope,
+          {
+            startScreencast: (config) =>
+              Effect.sync(() => {
+                calls.push(`start ${config.maxWidth} every ${config.everyNthFrame}`);
+              }),
+            stopScreencast: () => Effect.void,
+            ackScreencastFrame: () => Effect.void,
+            captureScreenshot: () => Effect.sync(() => screenshot(++stills)),
+          },
+          ({ data }) => shown.push(`${data[0] === 1 ? 'still' : 'frame'} ${data[1]}`),
+        );
+        const frames = (count: number, everyMs: number) =>
+          Effect.gen(function* () {
+            for (let i = 0; i < count; i++) {
+              sequence += 1;
+              yield* controller.onScreencastFrame(new Uint8Array([2, sequence]), sequence);
+              yield* Effect.sleep(Duration.millis(everyMs));
+            }
+          });
+        yield* use({ controller, calls, shown, frames });
+        yield* controller.stop();
+      }),
+    ),
+  );
+}
+
+const largePane = { maxWidth: 3840, maxHeight: 2160, quality: 70 };
+
+test('a large page at rest changes only through full-size stills, and answers input at once with a smaller frame', () =>
+  withScreencast(({ controller, calls, shown, frames }) =>
+    Effect.gen(function* () {
+      yield* controller.start(largePane);
+      assert.deepEqual(calls.splice(0), ['start 2698 every 1']);
+      yield* Effect.sleep(Duration.millis(20));
+      assert.deepEqual(shown.splice(0), ['still 1']);
+
+      // A caret blinking for as long as it likes never blurs the page.
+      yield* frames(3, 260);
+      assert.deepEqual(shown.splice(0), ['still 2', 'still 3', 'still 4']);
+
+      yield* controller.noteInput();
+      yield* frames(1, 10);
+      assert.deepEqual(shown.splice(0), ['frame 4']);
+      yield* Effect.sleep(Duration.millis(SCREENCAST_SETTLE_MS + 50));
+      assert.deepEqual(shown, ['still 5']);
+      assert.deepEqual(calls, [], 'none of it restarts the capture');
+    }),
+  ));
+
+test('a large page that starts moving by itself streams from its second frame', () =>
+  withScreencast(({ controller, shown, frames }) =>
+    Effect.gen(function* () {
+      yield* controller.start(largePane);
+      yield* Effect.sleep(Duration.millis(20));
+      shown.length = 0;
+      yield* frames(4, 10);
+      assert.deepEqual(shown, ['frame 2', 'frame 3', 'frame 4']);
+    }),
+  ));
+
+test('a held frame is shown after all when its still cannot be taken', () =>
+  withScreencast(
+    ({ controller, shown, frames }) =>
+      Effect.gen(function* () {
+        yield* controller.start(largePane);
+        yield* Effect.sleep(Duration.millis(20));
+        yield* frames(1, 120);
+        assert.deepEqual(shown, ['still 1', 'frame 1']);
+      }),
+    (still) => (still === 1 ? new Uint8Array([1, still]) : null),
+  ));
+
+test('a weak link skips frames only while the page moves', () =>
+  withScreencast(({ controller, calls, frames }) =>
+    Effect.gen(function* () {
+      yield* controller.start(largePane);
+      calls.length = 0;
+      yield* controller.setMotionDetail(2);
+      assert.deepEqual(calls.splice(0), ['start 1908 every 1']);
+      yield* frames(MOTION_AFTER_FRAMES + 1, 10);
+      assert.deepEqual(calls.splice(0), ['start 1908 every 2']);
+      yield* Effect.sleep(Duration.millis(SCREENCAST_SETTLE_MS + 50));
+      assert.deepEqual(calls, ['start 1908 every 1']);
+    }),
+  ));
 
 test('shouldFreezeTarget enforces every condition in program design §4.4', () => {
   const base = {
@@ -421,14 +601,27 @@ test('shouldFreezeTarget enforces every condition in program design §4.4', () =
   assert.equal(shouldFreezeTarget({ ...base, status: 'crashed' }), false, 'crashed');
 });
 
-test('stream route pins perMessageDeflate: false, rejects Origin: null and foreign origins, delivers latency probe and superseded frames, and enforces close codes', async () => {
+test('stream route compresses frames only for a slow viewer, rejects Origin: null and foreign origins, supersedes unsent frames, and enforces close codes', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-browser-stream-'));
   const fake = makeStreamingFakeDriver();
   const layer = makeTestLayer(dataRoot, fake.driver);
 
   const fastify = Fastify({ logger: false });
   installAllowedOrigins(fastify, ['http://allowed.test']);
-  await fastify.register(websocket, { options: { perMessageDeflate: false } });
+  await fastify.register(websocket, { options: webSocketServerOptions });
+  const framesCompressed: boolean[] = [];
+  fastify.websocketServer.on(
+    'connection',
+    (socket: { send: (...args: readonly unknown[]) => void }) => {
+      const send = socket.send.bind(socket);
+      Object.assign(socket, {
+        send: (data: unknown, options?: { readonly compress: boolean }) => {
+          if (options) framesCompressed.push(options.compress);
+          send(data, options);
+        },
+      });
+    },
+  );
 
   try {
     await Effect.runPromise(
@@ -480,7 +673,7 @@ test('stream route pins perMessageDeflate: false, rejects Origin: null and forei
           );
           assert.equal(foreignOrigin.statusCode, 403);
 
-          // 2. Valid upgrade negotiates NO compression even when client requests permessage-deflate
+          // 2. Valid upgrade negotiates compression with a client that offers it
           const deflateProbe = yield* Effect.tryPromise(() =>
             probeUpgrade(port, `/api/v1/browser/targets/${targetId}/stream`, {
               Origin: 'http://allowed.test',
@@ -488,10 +681,9 @@ test('stream route pins perMessageDeflate: false, rejects Origin: null and forei
             }),
           );
           assert.equal(deflateProbe.statusCode, 101);
-          assert.equal(
-            deflateProbe.headers['sec-websocket-extensions'],
-            undefined,
-            'permessage-deflate must be disabled',
+          assert.match(
+            String(deflateProbe.headers['sec-websocket-extensions']),
+            /^permessage-deflate/,
           );
 
           // 3. Missing target returns close code 4404
@@ -531,9 +723,9 @@ test('stream route pins perMessageDeflate: false, rejects Origin: null and forei
           assert.ok(target.screencastStarts.length >= 1);
 
           // 5. Emit 3 frames while client does not ack:
-          //    - Frame 1 goes out preceded by a 0-byte latency probe
+          //    - Frame 1 goes out
           //    - Frame 2 becomes pending
-          //    - Frame 3 supersedes Frame 2 (Frame 2's Chromium ACK is released immediately!)
+          //    - Frame 3 supersedes Frame 2
           const f1 = new Uint8Array([0xff, 0xd8, 1]);
           const f2 = new Uint8Array([0xff, 0xd8, 2]);
           const f3 = new Uint8Array([0xff, 0xd8, 3]);
@@ -542,22 +734,11 @@ test('stream route pins perMessageDeflate: false, rejects Origin: null and forei
           target.callbacks.onEvent({ kind: 'screencast_frame', data: f3, sessionId: 103 });
 
           yield* Effect.tryPromise(() => wait(80));
-          // Should have received [0-byte probe, f1] ONLY (f2 was superseded, f3 waits for ack)
-          assert.equal(receivedBinaries.length, 2);
-          assert.equal(
-            receivedBinaries[0]!.byteLength,
-            0,
-            '0-byte latency probe precedes first frame',
-          );
-          assert.deepEqual(receivedBinaries[1]!, f1);
-          // Superseded frame 102 was already acked to Chromium so Chromium is not stalled
-          assert.ok(
-            target.ackedSessions.includes(102),
-            'superseded frame must release Chromium ack',
-          );
+          assert.deepEqual(receivedBinaries, [f1]);
+          // Chromium hears back about every frame, whatever this viewer could take.
+          assert.deepEqual(target.ackedSessions, [101, 102, 103]);
 
-          // Ack probe + f1 -> f3 is now delivered (never f2!)
-          client.send(JSON.stringify({ type: 'ack' }));
+          // Ack f1 -> f3 is now delivered (never f2!)
           client.send(JSON.stringify({ type: 'ack' }));
           yield* Effect.tryPromise(() => wait(80));
 
@@ -570,6 +751,24 @@ test('stream route pins perMessageDeflate: false, rejects Origin: null and forei
             false,
             'superseded frame f2 must never be sent',
           );
+          assert.deepEqual(framesCompressed, [false, false]);
+
+          // A viewer that keeps missing frames is on a slow link, where smaller ones are worth the work.
+          for (let sessionId = 100; sessionId < 160; sessionId += 1) {
+            target.callbacks.onEvent({
+              kind: 'screencast_frame',
+              data: new Uint8Array([0xff, 0xd8, sessionId]),
+              sessionId,
+            });
+            yield* Effect.tryPromise(() => wait(2));
+          }
+          yield* Effect.tryPromise(() => wait(50));
+          // Both frames still on their way arrive.
+          client.send(JSON.stringify({ type: 'ack' }));
+          client.send(JSON.stringify({ type: 'ack' }));
+          yield* Effect.tryPromise(() => wait(50));
+          assert.equal(framesCompressed.at(-1), true);
+          assert.deepEqual(receivedBinaries.at(-1), new Uint8Array([0xff, 0xd8, 159]));
 
           // 6. Last-active-viewer responsive resize (debounced 100 ms, clamped)
           client.send(JSON.stringify({ type: 'resize', width: 900, height: 600 }));
@@ -577,8 +776,13 @@ test('stream route pins perMessageDeflate: false, rejects Origin: null and forei
           assert.equal(target.viewport.width, 900);
           assert.equal(target.viewport.height, 600);
           const lastStart = target.screencastStarts[target.screencastStarts.length - 1]!;
-          assert.equal(lastStart.maxWidth, 1800);
-          assert.equal(lastStart.maxHeight, 1200);
+          // 2x, within what the slow link just left it.
+          const resized = captureInMotion(
+            { maxWidth: 1800, maxHeight: 1200, quality: 70 },
+            MOTION_DETAILS[1],
+          );
+          assert.equal(lastStart.maxWidth, resized.maxWidth);
+          assert.equal(lastStart.maxHeight, resized.maxHeight);
 
           // 7. Pause stops screencast; resume restarts it
           const stopsBefore = target.screencastStops;
@@ -915,78 +1119,6 @@ test('two-viewer responsive ownership follows interacting viewer, preserves size
   }
 });
 
-test('concurrent screencast ACKs are serialized at >= 33 ms (~30 fps cap)', async () => {
-  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-browser-fps-cap-'));
-  const ackTimestamps: number[] = [];
-  const fake = makeStreamingFakeDriver();
-  const baseCreate = fake.driver.createTarget;
-  const timedDriver: BrowserTargetDriverShape = {
-    ...fake.driver,
-    createTarget: (cb) =>
-      baseCreate(cb).pipe(
-        Effect.map((live) => ({
-          ...live,
-          ackScreencastFrame: (sid) =>
-            Effect.sync(() => {
-              ackTimestamps.push(performance.now());
-            }).pipe(Effect.andThen(live.ackScreencastFrame(sid))),
-        })),
-      ),
-  };
-  const layer = makeTestLayer(dataRoot, timedDriver);
-
-  try {
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const services = yield* Layer.build(layer);
-          const runPromise = <A, E>(
-            effect: Effect.Effect<
-              A,
-              E,
-              | RuntimeDatabase
-              | InternalEvents
-              | ProjectRepository
-              | BrowserRepository
-              | BrowserService
-            >,
-          ) => Effect.runPromise(Effect.provide(effect, services));
-
-          const { targetId } = yield* Effect.tryPromise(() => seedSession(runPromise, dataRoot));
-          const service = yield* Effect.provide(BrowserService, services);
-
-          const pendingAcks: Array<Effect.Effect<void>> = [];
-          const v = yield* service.attachViewer(targetId, {
-            id: 'v-fps',
-            onFrame: (f) => pendingAcks.push(f.ack),
-          });
-          const target = fake.targets[0]!;
-          for (let i = 1; i <= 5; i++) {
-            target.callbacks.onEvent({
-              kind: 'screencast_frame',
-              data: new Uint8Array([0xff, 0xd8, i]),
-              sessionId: i,
-            });
-          }
-          yield* Effect.tryPromise(() => wait(30));
-          // Fire all 5 ACKs concurrently!
-          yield* Effect.all(pendingAcks, { concurrency: 'unbounded' });
-          assert.equal(ackTimestamps.length, 5);
-          const totalSpanMs = ackTimestamps[4]! - ackTimestamps[0]!;
-          // 4 intervals of 33 ms = >= 115 ms (allowing small timer jitter)
-          assert.ok(
-            totalSpanMs >= 115,
-            `expected 5 concurrent ACKs to span >= 115 ms (~30 fps), got ${totalSpanMs.toFixed(1)} ms`,
-          );
-          yield* v.detach;
-        }),
-      ),
-    );
-  } finally {
-    rmSync(dataRoot, { recursive: true, force: true });
-  }
-});
-
 test('ScreencastController serializes start/stop races and drops byte-identical frames while acking Chromium', async () => {
   await Effect.runPromise(
     Effect.scoped(
@@ -1020,7 +1152,6 @@ test('ScreencastController serializes start/stop races and drops byte-identical 
           },
           (frame) => {
             delivered.push(frame.data);
-            return 0;
           },
         );
 

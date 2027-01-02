@@ -2,7 +2,7 @@
 
 status: accepted
 date: 2026-12-30
-amended: 2026-12-31 (multiplayer control and pane-scoped CDP proxy)
+amended: 2026-12-31 (multiplayer control and pane-scoped CDP proxy); 2027-01-01 (stream responsiveness and GPU rendering)
 
 ## Decision
 
@@ -20,6 +20,8 @@ Durable browser panes use an in-memory, cooperative single-holder control model 
 
 External CDP drivers connect to a durable pane through `/api/browsers/:id/cdp` using an in-memory, pane-scoped capability token (`?token=...`) and an `Origin` guard enforced regardless of `server.auth`. The proxy isolates each connection to that pane's page, its owning tab, and their descendants, rewrites browser-level auto-attach so out-of-scope targets are never paused or resumed across panes, no-ops global download-behavior overrides, and blocks a short list of destructive or cross-pane commands rather than maintaining an allowlist.
 
+The stream puts frame rate and quick answers to input ahead of sharpness: a changing page may stream below full resolution, less so on a faster connection, and is brought back to full resolution once it rests. The hosted browser renders with the host's GPU where it can. Frames stay JPEG images over a WebSocket rather than video.
+
 ## Motivation
 
 Keeping the browser inside the runtime gives desktop and remote clients the same live page, the same persistent login and storage state, and one implementation, while leaving a single runtime-owned Chromium for multiplayer control and agent CDP access.
@@ -34,6 +36,8 @@ Keeping control in memory avoids stale persisted locks across crashes or restart
 
 A pane-scoped capability token lets external CDP drivers authenticate over query parameters without leaking full runtime credentials or relying on `server.auth`. A short blocklist and non-waiting target isolation keep standard drivers working across upgrades without disrupting sibling panes or popup gating.
 
+Full-resolution frames of a large pane take too long to capture and deliver to feel responsive, and software rendering cannot keep up with them. Browsers allow low-latency video decoding only on secure origins, which a runtime reached over plain HTTP on a local network is not.
+
 ## Consequences
 
 - Local desktop browsing trades native-view immediacy, audio and native date/color pickers for desktop/remote parity and one runtime-owned browser state. This can be revisited if local streaming latency or missing native capabilities become unacceptable.
@@ -45,3 +49,5 @@ A pane-scoped capability token lets external CDP drivers authenticate over query
 - Other features the headless shell omits, such as the PDF viewer, remain unavailable. Moving to full Chrome can be revisited if those gaps matter.
 - Cooperative control and a short CDP command blocklist prevent accidental cross-pane interference rather than containing a hostile local process: an unlisted browser-wide command can still affect the shared Chromium instance, and clearing cookies or storage affects sibling panes sharing `browsers/profiles/default/`.
 - Agents cannot override Chromium's global download directory via CDP, and control state does not survive runtime restarts (restored panes start unclaimed).
+- Pages from the web reach the host's GPU driver, as they do in any desktop browser. `ISAGI_BROWSER_GPU=off` forces software rendering, which is slower in large panes.
+- A large pane is slightly soft while its page changes, including for as long as an endless animation runs.

@@ -1383,7 +1383,6 @@ test(
             id: 'v-stream-1',
             onFrame: (frame) => {
               frames.push(frame.data);
-              void Effect.runPromise(frame.ack);
             },
           });
 
@@ -1930,7 +1929,6 @@ test(
             id: 'v-static-1',
             onFrame: (f) => {
               v1Frames.push(f.data.byteLength);
-              void Effect.runPromise(f.ack);
             },
           });
 
@@ -1958,7 +1956,6 @@ test(
             id: 'v-static-2',
             onFrame: (f) => {
               v2Frames.push(f.data.byteLength);
-              void Effect.runPromise(f.ack);
             },
           });
           yield* Effect.tryPromise(() => waitFor(async () => v2Frames.length > 0));
@@ -2009,7 +2006,6 @@ const openLivePage = Effect.fn(function* (dataRoot: string, url: string) {
     onFrame: (frame) => {
       const size = parseJpegDimensions(frame.data);
       sizes.push(size ? `${size.width}x${size.height}` : 'unreadable');
-      void Effect.runPromise(frame.ack);
     },
     onState: (state) => states.push(state),
   });
@@ -2733,9 +2729,8 @@ test(
           let pane2Frames = 0;
           const v2 = yield* browsers.attachViewer(pane2.targetId, {
             id: 'v2',
-            onFrame: (f) => {
+            onFrame: () => {
               pane2Frames += 1;
-              void Effect.runPromise(f.ack);
             },
           });
 
@@ -4449,7 +4444,6 @@ test(
             id: 'viewer',
             onFrame: (frame) => {
               latest = frame.data;
-              void Effect.runPromise(frame.ack);
             },
           });
           yield* viewer.handleInput({ type: 'resize', width: 640, height: 480 });
@@ -4722,7 +4716,6 @@ test(
                 onFrame: (frame) => {
                   viewerFrames += 1;
                   latestFrame = frame.data;
-                  void Effect.runPromise(frame.ack);
                 },
                 onState: (st) => viewerStates.push(st),
               }),
@@ -4986,9 +4979,8 @@ test(
             BrowserService.use((s) =>
               s.attachViewer(pane.targetId, {
                 id: 'ab-viewer',
-                onFrame: (frame) => {
+                onFrame: () => {
                   viewerFrames += 1;
-                  void Effect.runPromise(frame.ack);
                 },
               }),
             ),

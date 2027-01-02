@@ -21,6 +21,7 @@ import type {
   OpenSelectMenuState,
   TrackedDownloadState,
 } from './session/bridges.js';
+import type { MotionDetailLevel } from './session/motion-detail.js';
 
 export const DEFAULT_BROWSER_VIEWPORT: BrowserViewportState = Object.freeze({
   width: 1280,
@@ -115,9 +116,7 @@ export interface BrowserViewerHandle {
   readonly maxWidth?: number | undefined;
   readonly maxHeight?: number | undefined;
   readonly quality?: number | undefined;
-  readonly onFrame?:
-    | ((frame: { readonly data: Uint8Array; readonly ack: Effect.Effect<void> }) => void)
-    | undefined;
+  readonly onFrame?: ((frame: { readonly data: Uint8Array }) => void) | undefined;
   readonly onClipboard?: ((text: string) => void) | undefined;
   readonly onSelectMenu?: ((menu: OpenSelectMenuState) => void) | undefined;
   readonly onSelectMenuClosed?: ((selectId: string) => void) | undefined;
@@ -157,6 +156,8 @@ export interface BrowserViewerAttachment {
   readonly detach: Effect.Effect<void>;
   readonly setPaused: (paused: boolean) => Effect.Effect<void>;
   readonly setFrameCap: (maxWidth: number, maxHeight: number) => Effect.Effect<void>;
+  /** How much detail this viewer's connection can take while the page moves. */
+  readonly setMotionDetail: (level: MotionDetailLevel) => Effect.Effect<void>;
   readonly handleInput: (message: BrowserStreamClientMessage) => Effect.Effect<void>;
 }
 

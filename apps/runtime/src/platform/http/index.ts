@@ -13,6 +13,7 @@ export type {
   BinaryUploadRequest,
   RegisterBinaryUploadEndpointOptions,
 } from './binary-upload-endpoint.js';
+export { installCompression, webSocketServerOptions } from './compression.js';
 export { registerContentEndpoint } from './content-endpoint.js';
 export type { ContentResponse, RegisterContentEndpointOptions } from './content-endpoint.js';
 export { registerEventStreamEndpoint } from './event-stream-endpoint.js';
