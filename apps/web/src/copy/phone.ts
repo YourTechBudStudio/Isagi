@@ -5,7 +5,7 @@ export const phoneShellCopy = {
   sidebar: 'Projects',
   close: 'Close',
   back: 'Back',
-  search: 'Search and run commands',
+  palette: 'Search and run commands',
   paneActions: 'Pane actions',
   actionsFor: (name: string) => `Actions for ${name}`,
   /** The title button: what is on screen, where it sits among its siblings, and what a tap does. */

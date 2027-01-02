@@ -1,7 +1,7 @@
 import { useAtomValue } from '@effect/atom-react';
 import { Option } from 'effect';
 import { AsyncResult } from 'effect/reactivity';
-import { ChevronLeft, Search } from 'lucide-react';
+import { ChevronLeft, Command, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   useCallback,
@@ -799,7 +799,7 @@ export function CommandPalette({ touch = false }: { readonly touch?: boolean } =
           >
             <div
               className={`flex flex-none flex-wrap items-center gap-1.5 border-b border-line/16 ${
-                touch ? 'py-2 pr-4 pl-2' : 'px-4 py-3.5'
+                touch ? 'relative py-2 pr-13 pl-2' : 'px-4 py-3.5'
               }`}
             >
               {touch && !running && machine.kind === 'step' && view.kind !== 'workflow-form' ? (
@@ -836,7 +836,7 @@ export function CommandPalette({ touch = false }: { readonly touch?: boolean } =
               ) : machine.kind === 'error' ? (
                 <Chip tone="command">{paletteCopy.outcome.errorLabel}</Chip>
               ) : touch ? (
-                <Search aria-hidden size={17} className="mr-1 text-fg-subtle" />
+                <Command aria-hidden size={17} className="mr-1 text-fg-subtle" />
               ) : (
                 <span className="font-mono text-[13px] text-blue">{modKey}K</span>
               )}
@@ -884,6 +884,17 @@ export function CommandPalette({ touch = false }: { readonly touch?: boolean } =
                       : paletteCopy.outcome.localFeedback}
                 </span>
               )}
+              {/* The list fills the visible height, so there is no scrim left to tap. */}
+              {touch && !running ? (
+                <button
+                  type="button"
+                  aria-label={phoneShellCopy.close}
+                  onClick={closeCurrentPalette}
+                  className="absolute top-2 right-1 grid size-11 place-items-center rounded-sm text-fg-muted active:bg-tint/8"
+                >
+                  <X size={18} />
+                </button>
+              ) : null}
             </div>
 
             {commandError && (

@@ -627,6 +627,16 @@ test('the palette fits the visible height and backs out by touch', async ({ page
   await expect(back).toHaveCount(0);
   await page.locator('.fixed.backdrop-blur-sm').tap({ position: { x: 4, y: 412 } });
   await expect(page.locator('input:focus')).toHaveCount(0);
+
+  // The full list leaves no scrim to tap, so the palette carries its own way out.
+  const palette = page.locator('.fixed > .h-fit');
+  await button(page, 'Search and run commands').tap();
+  await button(palette, 'Close').tap();
+  await expect(palette).toHaveCount(0);
+  await button(page, 'Search and run commands').tap();
+  await page.getByRole('button', { name: 'Add project' }).first().tap();
+  await button(palette, 'Close').tap();
+  await expect(palette).toHaveCount(0);
 });
 
 for (const size of PHONE_SIZES) {
