@@ -78,7 +78,7 @@ A flag beats its environment variable, which beats `config.yaml` in the data dir
 
 ## License
 
-Except where otherwise noted, this package is licensed under the Apache License 2.0 (`LICENSE`). The bundled web UI favicon files (`web/favicon.ico`, `web/favicon-32x32.png`, `web/favicon-192x192.png`, and `web/apple-touch-icon.png`) are licensed separately under the Creative Commons Attribution 4.0 International License — see `LOGO-LICENSE.md` and `NOTICE` included in the package.
+Except where otherwise noted, this package is licensed under the Apache License 2.0 (`LICENSE`). The bundled web UI icon and favicon files (`web/favicon.ico`, `web/favicon-32x32.png`, `web/favicon-192x192.png`, `web/favicon-light-32x32.png`, `web/favicon-light-192x192.png`, `web/icon-512.png`, `web/icon-maskable-512.png`, and `web/apple-touch-icon.png`) are licensed separately under the Creative Commons Attribution 4.0 International License — see `LOGO-LICENSE.md` and `NOTICE` included in the package.
 
 ## More
 
