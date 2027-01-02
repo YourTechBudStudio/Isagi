@@ -197,6 +197,26 @@ const make = Effect.gen(function* () {
         });
       },
     ),
+    deleteTemporaryCommand: Effect.fn('CommandRepository.deleteTemporaryCommand')(
+      function* (input) {
+        yield* database.transaction('delete_worktree_temporary_command', (db) => {
+          for (const table of [
+            worktreeCommandRuns,
+            worktreeCommandStates,
+            worktreeTemporaryCommands,
+          ]) {
+            db.delete(table)
+              .where(
+                and(
+                  eq(table.worktreeId, input.worktreeId),
+                  eq(table.commandName, input.commandName),
+                ),
+              )
+              .run();
+          }
+        });
+      },
+    ),
     findState: Effect.fn('CommandRepository.findState')(function* (input) {
       const record = yield* database.use('find_worktree_command_state', (db) =>
         db
@@ -609,6 +629,14 @@ export interface CommandRepositoryShape {
     readonly commandName: string;
     readonly configJson: string;
   }) => Effect.Effect<TemporaryCommandRow, DatabaseError>;
+  // Forgets a temporary command entirely: its definition, state and runs, in one
+  // transaction. Its PTY rows and logs lose their last reference here, so the PTY
+  // GC reclaims them. Callers hold the command lock and have checked that it is
+  // not running.
+  readonly deleteTemporaryCommand: (input: {
+    readonly worktreeId: number;
+    readonly commandName: string;
+  }) => Effect.Effect<void, DatabaseError>;
   readonly findState: (input: {
     readonly worktreeId: number;
     readonly commandName: string;

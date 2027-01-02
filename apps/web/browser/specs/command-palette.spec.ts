@@ -825,6 +825,52 @@ test('temporary commands sit under their own quiet section and act like configur
   ]);
 });
 
+test('a finished temporary command can be deleted from its row on hover', async ({ page }) => {
+  await fixture.setTemporaryCommands(page, [
+    TEMPORARY_RUNNING,
+    { name: 'seed-db', status: 'exited', ports: [] },
+  ]);
+  await fixture.refetchCommands(page);
+  await strip(page).getByText('preview-a1b2').click();
+
+  const remove = drawer(page).getByRole('button', { name: 'Delete seed-db' });
+  const reveal = remove.locator('..');
+  await expect(reveal).toHaveCSS('opacity', '0');
+  // Running and configured commands never offer it.
+  await expect(drawer(page).getByRole('button', { name: /^Delete / })).toHaveCount(1);
+
+  await drawer(page).getByText('seed-db').hover();
+  await expect(reveal).toHaveCSS('opacity', '1');
+  await remove.click();
+
+  await expect(drawer(page).getByText('seed-db')).toHaveCount(0);
+  await expect(drawer(page).locator('[aria-current="true"]')).toContainText('preview-a1b2');
+});
+
+test('delete is withheld while the config is unreadable', async ({ page }) => {
+  await fixture.setTemporaryCommands(page, [{ name: 'seed-db', status: 'exited', ports: [] }]);
+  await fixture.breakConfig(page);
+  await openPalette(page);
+  await row(page, 'Command config needs a look.').click();
+
+  await drawer(page).getByTitle('Run seed-db').first().hover();
+  await expect(drawer(page).getByRole('button', { name: 'Delete seed-db' })).toHaveCount(0);
+});
+
+test('a refused delete says why in the list', async ({ page }) => {
+  await fixture.setTemporaryCommands(page, [{ name: 'seed-db', status: 'exited', ports: [] }]);
+  await fixture.refetchCommands(page);
+  await openDrawerOn(page, 'api');
+  // Started elsewhere after this list was read.
+  await fixture.setTemporaryCommands(page, [{ name: 'seed-db', status: 'running', ports: [] }]);
+
+  await drawer(page).getByText('seed-db').hover();
+  await drawer(page).getByRole('button', { name: 'Delete seed-db' }).click();
+
+  await expect(drawer(page).getByRole('status')).toContainText('still running');
+  await expect(drawer(page).getByText('seed-db')).toBeVisible();
+});
+
 test('the temporary section is absent when nothing was spawned', async ({ page }) => {
   await openDrawerOn(page, 'api');
   await expect(temporaryLabel(page)).toHaveCount(0);

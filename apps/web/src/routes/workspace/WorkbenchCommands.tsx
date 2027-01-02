@@ -1,7 +1,7 @@
 import { useAtomValue } from '@effect/atom-react';
 import { Option } from 'effect';
 import { AsyncResult } from 'effect/reactivity';
-import { AlertTriangle, Play, RefreshCw, RotateCcw, Square } from 'lucide-react';
+import { AlertTriangle, Play, RefreshCw, RotateCcw, Square, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import type { CommandRunStatus } from '@isagi/shared/contracts';
@@ -75,6 +75,7 @@ export function CommandsView() {
         loading={state.loading}
         runCommand={state.runCommand}
         stopCommand={state.stopCommand}
+        deleteCommand={state.deleteCommand}
         className="w-52 flex-none border-r border-line/12"
       />
 
@@ -100,6 +101,7 @@ export function CommandList({
   loading = false,
   runCommand,
   stopCommand,
+  deleteCommand,
   className = '',
   touch = false,
 }: {
@@ -110,11 +112,14 @@ export function CommandList({
   readonly loading?: boolean | undefined;
   readonly runCommand: CommandAction;
   readonly stopCommand: CommandAction;
+  /** Offers a hover-revealed delete on rows that allow it; omitted where there is no hover. */
+  readonly deleteCommand?: CommandAction | undefined;
   readonly className?: string | undefined;
   /** Thumb-sized rows that spell out their status and run without opening the command. */
   readonly touch?: boolean | undefined;
 }) {
   const hasCommands = sections.some((section) => section.commands.length > 0);
+  const deleteError = deleteCommand ? mutationError(deleteCommand.result) : null;
 
   return (
     <div className={`flex flex-col overflow-auto p-2 ${className}`}>
@@ -127,6 +132,14 @@ export function CommandList({
             {configError.path} — {configError.message}
           </p>
         </div>
+      )}
+      {deleteError !== null && (
+        <p
+          role="status"
+          className="mb-1 rounded-md border border-error/20 bg-error/8 px-2 py-1.5 text-[12px] text-error"
+        >
+          {formatRuntimeError(deleteError)}
+        </p>
       )}
       {loading ? (
         <p className="px-2 pt-1 font-mono text-[11px] text-fg-subtle opacity-55">
@@ -154,6 +167,9 @@ export function CommandList({
                   onSelect={onSelect}
                   runCommand={runCommand}
                   stopCommand={stopCommand}
+                  // The runtime refuses deletes while the config is unreadable: the name may
+                  // belong to a configured command it cannot see.
+                  deleteCommand={configError ? undefined : deleteCommand}
                 />
               ))}
             </div>
@@ -171,6 +187,7 @@ function CommandListRow({
   onSelect,
   runCommand,
   stopCommand,
+  deleteCommand,
 }: {
   readonly touch: boolean;
   readonly command: CommandListItem;
@@ -178,8 +195,9 @@ function CommandListRow({
   readonly onSelect: (commandName: string) => void;
   readonly runCommand: CommandAction;
   readonly stopCommand: CommandAction;
+  readonly deleteCommand: CommandAction | undefined;
 }) {
-  const { canRun, canStop } = commandAffordances(command.status, command.presentation);
+  const { canRun, canStop, canDelete } = commandAffordances(command.status, command.presentation);
   // The row has space for one affordance, so it carries the likelier intent and
   // the detail header carries the full set. Run wins wherever it is offered: a
   // suspended command is far more often resumed than abandoned, and Stop is
@@ -196,6 +214,7 @@ function CommandListRow({
     runCommand.start(command.name);
   };
 
+  const deletable = canDelete && deleteCommand !== undefined;
   const actionSize = touch ? 13 : 9;
   const action = rowAction ? (
     <button
@@ -218,7 +237,7 @@ function CommandListRow({
 
   return (
     <div
-      className={`flex w-full items-center gap-2 rounded-lg transition-colors ${
+      className={`group/command relative flex w-full items-center gap-2 rounded-lg transition-colors ${
         touch ? 'min-h-13 pl-2' : 'px-2 py-2'
       } ${selected ? 'bg-tint/8' : 'hover:bg-tint/4'}`}
     >
@@ -227,7 +246,11 @@ function CommandListRow({
         type="button"
         onClick={() => onSelect(command.name)}
         aria-current={selected ? 'true' : undefined}
-        className={`flex min-w-0 flex-1 items-center gap-2.5 text-left ${touch ? 'min-h-11' : ''}`}
+        className={`flex min-w-0 flex-1 items-center gap-2.5 text-left ${touch ? 'min-h-11' : ''} ${
+          deletable
+            ? 'group-focus-within/command:[mask-image:linear-gradient(to_right,black_calc(100%-34px),transparent_calc(100%-14px))] group-hover/command:[mask-image:linear-gradient(to_right,black_calc(100%-34px),transparent_calc(100%-14px))]'
+            : ''
+        }`}
       >
         <AttentionDot state={commandAttentionState(command.status)} />
         <span className={`truncate font-mono text-fg ${touch ? 'text-[13.5px]' : 'text-[12px]'}`}>
@@ -251,6 +274,21 @@ function CommandListRow({
         )}
       </button>
       {touch ? action : null}
+      {/* The rail's surface-row delete, same reveal: the name fades out beneath it. */}
+      {deletable && (
+        <span className="pointer-events-none absolute inset-y-0 right-1.5 flex items-center opacity-0 transition-opacity duration-micro ease-expo group-focus-within/command:pointer-events-auto group-focus-within/command:opacity-100 group-hover/command:pointer-events-auto group-hover/command:opacity-100">
+          <button
+            type="button"
+            onClick={() => deleteCommand.start(command.name)}
+            disabled={deleteCommand.result.waiting}
+            title={`Delete ${command.name}`}
+            aria-label={`Delete ${command.name}`}
+            className="grid size-5 place-items-center rounded-md border border-transparent text-fg-subtle/80 transition duration-micro ease-expo focus-visible:border-error/40 focus-visible:bg-error/12 focus-visible:text-error focus-visible:outline-none enabled:hover:border-error/30 enabled:hover:bg-error/12 enabled:hover:text-error disabled:cursor-default disabled:opacity-40"
+          >
+            <Trash2 size={12} />
+          </button>
+        </span>
+      )}
     </div>
   );
 }

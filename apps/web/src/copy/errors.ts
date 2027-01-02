@@ -321,6 +321,7 @@ const apiErrorCopy: Readonly<Record<string, CodeCopy>> = {
       worktree_not_found: worktreeGone,
       command_config_invalid: "Couldn't read this command's config.",
       command_not_found: "Isagi doesn't know that command anymore.",
+      command_running: 'That command is still running. Stop it before deleting it.',
       command_action_failed: "Couldn't stop that command — it may still be running.",
     },
   },

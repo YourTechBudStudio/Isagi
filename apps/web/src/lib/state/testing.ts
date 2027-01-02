@@ -31,6 +31,7 @@ const runtimeApiMembers = {
   runCommand: true,
   stopCommand: true,
   restartCommand: true,
+  deleteCommand: true,
   fetchActiveContext: true,
   updateActiveContext: true,
   reconcileWorkspace: true,

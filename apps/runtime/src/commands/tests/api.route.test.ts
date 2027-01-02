@@ -38,6 +38,7 @@ test('command route returns configured command reads through the contract path',
       spawn: () => Effect.succeed(idleAction),
       stop: () => Effect.succeed(idleAction),
       restart: () => Effect.succeed(idleAction),
+      delete: () => Effect.die('unused'),
       runPostCreateLifecycle: () => Effect.void,
       cleanupBeforeWorktreeDelete: () => Effect.void,
       cleanupBeforeWorktreePrune: () => Effect.void,
@@ -107,6 +108,7 @@ test('command route returns command log metadata through the contract path', asy
       spawn: () => Effect.succeed(idleAction),
       stop: () => Effect.succeed(idleAction),
       restart: () => Effect.succeed(idleAction),
+      delete: () => Effect.die('unused'),
       runPostCreateLifecycle: () => Effect.void,
       cleanupBeforeWorktreeDelete: () => Effect.void,
       cleanupBeforeWorktreePrune: () => Effect.void,
@@ -143,6 +145,7 @@ test('command route maps missing worktree to command rejection envelope', async 
       spawn: () => Effect.succeed(idleAction),
       stop: () => Effect.succeed(idleAction),
       restart: () => Effect.succeed(idleAction),
+      delete: () => Effect.die('unused'),
       runPostCreateLifecycle: () => Effect.void,
       cleanupBeforeWorktreeDelete: () => Effect.void,
       cleanupBeforeWorktreePrune: () => Effect.void,
@@ -192,6 +195,7 @@ test('command route maps a failed termination to a degraded-runtime 500 envelope
           }),
         ),
       restart: () => Effect.succeed(idleAction),
+      delete: () => Effect.die('unused'),
       runPostCreateLifecycle: () => Effect.void,
       cleanupBeforeWorktreeDelete: () => Effect.void,
       cleanupBeforeWorktreePrune: () => Effect.void,
@@ -241,6 +245,7 @@ test('command routes carry a suspended command through the unchanged contract sh
           summary: { name: 'dev', status: 'suspended' as const, ports: [] },
         }),
       restart: () => Effect.succeed(idleAction),
+      delete: () => Effect.die('unused'),
       runPostCreateLifecycle: () => Effect.void,
       cleanupBeforeWorktreeDelete: () => Effect.void,
       cleanupBeforeWorktreePrune: () => Effect.void,
@@ -304,6 +309,7 @@ test('command route reports a failed diagnostic repair as a database failure', a
           }),
         ),
       restart: () => Effect.succeed(idleAction),
+      delete: () => Effect.die('unused'),
       runPostCreateLifecycle: () => Effect.void,
       cleanupBeforeWorktreeDelete: () => Effect.void,
       cleanupBeforeWorktreePrune: () => Effect.void,
@@ -575,4 +581,38 @@ test('command spawn route forwards config and maps command_already_exists to HTT
       config: { command: 'pnpm preview' },
     },
   ]);
+});
+
+test('command delete route returns what it deleted and maps command_running to HTTP 409', async () => {
+  await withCommandsApi(
+    commandService({
+      delete: (input) =>
+        input.commandName === 'busy'
+          ? Effect.fail(
+              new CommandError({ code: 'command_running', message: 'Still running.', ...input }),
+            )
+          : Effect.succeed(input),
+    }),
+    async (fastify) => {
+      const remove = (commandName: string) =>
+        fastify.inject({
+          method: 'POST',
+          url: '/api/v1/worktrees/10/commands/delete',
+          payload: { commandName },
+        });
+      const ok = await remove('preview');
+      assert.equal(ok.statusCode, 200);
+      assert.deepEqual((ok.json() as { data?: unknown }).data, {
+        worktreeId: 10,
+        commandName: 'preview',
+      });
+
+      const busy = await remove('busy');
+      assert.equal(busy.statusCode, 409);
+      assert.equal(
+        (busy.json() as { error?: { data?: { reason?: string } } }).error?.data?.reason,
+        'command_running',
+      );
+    },
+  );
 });

@@ -51,6 +51,7 @@ import type {
   WorktreeSetupTrustOutput,
   WorktreeCommandsOutput,
   CommandActionOutput,
+  DeleteCommandOutput,
   CommandLogMetadataOutput,
   ClientSettingsOutput,
   ReconcileWorkspaceOutput,
@@ -131,6 +132,13 @@ export function restartCommand(
   commandName: string,
 ): Effect.Effect<CommandActionOutput, Error, RuntimeApi> {
   return RuntimeApi.use((api) => api.restartCommand(worktreeId, commandName));
+}
+
+export function deleteCommand(
+  worktreeId: number,
+  commandName: string,
+): Effect.Effect<DeleteCommandOutput, Error, RuntimeApi> {
+  return RuntimeApi.use((api) => api.deleteCommand(worktreeId, commandName));
 }
 
 export function pauseWorkflow(

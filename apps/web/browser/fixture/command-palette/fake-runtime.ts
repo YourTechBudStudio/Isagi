@@ -643,6 +643,28 @@ export function installFakeRuntime(): CommandPaletteRuntimeControls {
       });
     }
 
+    const deletion = /^\/worktrees\/(\d+)\/commands\/delete$/.exec(path);
+    if (method === 'POST' && deletion) {
+      const worktreeId = Number(deletion[1]);
+      const body = JSON.parse(requestBodyText(init?.body) ?? '{}') as { commandName?: string };
+      const commandName = body.commandName ?? '';
+      const current = catalog.get(worktreeId);
+      const target = current?.temporaryCommands.find((command) => command.name === commandName);
+      if (!current || !target || target.status === 'running') {
+        return failure(
+          target ? 409 : 400,
+          'worktree_commands_rejected',
+          'The fixture runtime refused this delete.',
+          { reason: target ? 'command_running' : 'command_not_found', worktreeId, commandName },
+        );
+      }
+      catalog.set(worktreeId, {
+        ...current,
+        temporaryCommands: current.temporaryCommands.filter((command) => command !== target),
+      });
+      return success({ worktreeId, commandName });
+    }
+
     // Loudly, not with a permissive catch-all: a route the fixture does not know
     // about means production started depending on something this page has never
     // stood up, and a bland success would hide that.

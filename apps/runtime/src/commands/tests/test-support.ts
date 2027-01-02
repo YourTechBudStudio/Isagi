@@ -82,6 +82,7 @@ export function commandService(
     spawn: () => Effect.succeed(idleAction),
     stop: () => Effect.succeed(idleAction),
     restart: () => Effect.succeed(idleAction),
+    delete: (input) => Effect.succeed(input),
     runPostCreateLifecycle: () => Effect.void,
     cleanupBeforeWorktreeDelete: () => Effect.void,
     cleanupBeforeWorktreePrune: () => Effect.void,
@@ -470,6 +471,17 @@ export function commandRepository(
         };
         temporaryCommands.push(row);
         return row;
+      }),
+    deleteTemporaryCommand: (input) =>
+      Effect.sync(() => {
+        for (const rows of [temporaryCommands, states, runs]) {
+          for (let index = rows.length - 1; index >= 0; index -= 1) {
+            const row = rows[index];
+            if (row?.worktreeId === input.worktreeId && row.commandName === input.commandName) {
+              rows.splice(index, 1);
+            }
+          }
+        }
       }),
     findState: (input) =>
       Effect.sync(() => {

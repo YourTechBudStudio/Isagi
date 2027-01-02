@@ -5,6 +5,7 @@ import {
   commandActionOutputSchema,
   commandLogMetadataOutputSchema,
   commandLogsOutputSchema,
+  deleteCommandOutputSchema,
   worktreeCommandActionInputSchema,
   worktreeCommandSpawnInputSchema,
   worktreeCommandStopInputSchema,
@@ -85,6 +86,16 @@ export const commandsEndpoints = {
     output: commandActionOutputSchema,
     errors: worktreeCommandsApiErrorSchema,
   },
+  /** Forgets a spawned (temporary) command that is not running, with its run history. */
+  delete: {
+    id: 'commands.delete',
+    method: 'POST',
+    path: '/worktrees/:worktreeId/commands/delete',
+    params: worktreeCommandsRouteParamsSchema,
+    body: worktreeCommandActionInputSchema,
+    output: deleteCommandOutputSchema,
+    errors: worktreeCommandsApiErrorSchema,
+  },
 } as const satisfies {
   readonly listForWorktree: ApiEndpoint<
     undefined,
@@ -127,6 +138,12 @@ export const commandsEndpoints = {
   readonly restart: ApiEndpoint<
     typeof worktreeCommandStopInputSchema,
     typeof commandActionOutputSchema,
+    typeof worktreeCommandsApiErrorSchema,
+    typeof worktreeCommandsRouteParamsSchema
+  >;
+  readonly delete: ApiEndpoint<
+    typeof worktreeCommandActionInputSchema,
+    typeof deleteCommandOutputSchema,
     typeof worktreeCommandsApiErrorSchema,
     typeof worktreeCommandsRouteParamsSchema
   >;

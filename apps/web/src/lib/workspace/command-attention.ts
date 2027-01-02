@@ -90,6 +90,8 @@ export type CommandAffordances = {
   /** Stop a live process, or clear a suspended command's resume intent. */
   readonly canStop: boolean;
   readonly canRestart: boolean;
+  /** Forget a spawned command that is not running. Configured ones are deleted in the config file. */
+  readonly canDelete: boolean;
 };
 
 export function commandAffordances(
@@ -105,6 +107,7 @@ export function commandAffordances(
     canRun: launchable && status !== 'running',
     canStop: status === 'running' || status === 'suspended',
     canRestart: launchable,
+    canDelete: presentation === 'temporary' && status !== 'running',
   };
 }
 

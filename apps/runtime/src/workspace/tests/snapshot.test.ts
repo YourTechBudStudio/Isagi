@@ -93,6 +93,7 @@ const testCommandService = {
   spawn: () => Effect.die('command spawn is not used by workspace snapshot tests'),
   stop: () => Effect.die('command stop is not used by workspace snapshot tests'),
   restart: () => Effect.die('command restart is not used by workspace snapshot tests'),
+  delete: () => Effect.die('command delete is not used by workspace snapshot tests'),
   runPostCreateLifecycle: () => Effect.void,
   cleanupBeforeWorktreeDelete: () => Effect.void,
   cleanupBeforeWorktreePrune: () => Effect.void,

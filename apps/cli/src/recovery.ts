@@ -212,6 +212,8 @@ function worktreeCommandsRecovery(
       return endpointId === 'commands.spawn'
         ? 'Fix the invalid field in your `--config` JSON or spawn flags, and run `isagi commands spawn --help` for the full schema.'
         : 'Run `isagi commands list --json` to read the `.isagi/config.yaml` diagnostic, fix the config, and retry.';
+    case 'command_running':
+      return 'Stop it first with `isagi commands stop <name>`, then retry.';
     case 'command_already_exists':
       return 'Choose a different command name (for example, append a short hex suffix), run `isagi commands list --json` and use `run`/`restart` on an existing command, or stop an active removed command first with `isagi commands stop <name>`.';
     default:
