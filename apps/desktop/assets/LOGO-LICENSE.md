@@ -12,6 +12,8 @@ The following files are licensed under the [Creative Commons Attribution 4.0 Int
 - `apps/web/public/favicon.ico`
 - `apps/web/public/favicon-32x32.png`
 - `apps/web/public/favicon-192x192.png`
+- `apps/web/public/favicon-light-32x32.png`
+- `apps/web/public/favicon-light-192x192.png`
 - `apps/web/public/icon-512.png`
 - `apps/web/public/icon-maskable-512.png`
 - `apps/web/public/apple-touch-icon.png`
