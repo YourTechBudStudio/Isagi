@@ -1,5 +1,5 @@
 import { useAtomValue } from '@effect/atom-react';
-import { ChevronDown, EllipsisVertical, Menu, Search } from 'lucide-react';
+import { ChevronDown, Command, EllipsisVertical, Menu } from 'lucide-react';
 import { useRef, type RefObject } from 'react';
 
 import { IconStack } from '../../../components/IconStack.js';
@@ -22,8 +22,8 @@ import type { ActivePanes } from './active-panes.js';
 import { usePaneSwipe } from './usePaneSwipe.js';
 
 /**
- * The phone's one bar: the sidebar on the left, what is on screen in the middle, search and the
- * pane's actions on the right. The title is also how panes change: tap it for the pane map, or
+ * The phone's one bar: the sidebar on the left, what is on screen in the middle, the palette and
+ * the pane's actions on the right. The title is also how panes change: tap it for the pane map, or
  * swipe it to page.
  */
 export function PhoneHeader({
@@ -130,8 +130,8 @@ export function PhoneHeader({
         </button>
       </div>
       <HeaderButton
-        label={phoneShellCopy.search}
-        icon={Search}
+        label={phoneShellCopy.palette}
+        icon={Command}
         onClick={() => openPalette(registry)}
       />
       <HeaderButton

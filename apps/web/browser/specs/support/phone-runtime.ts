@@ -641,6 +641,8 @@ export async function installPhoneRuntime(page: Page, options: PhoneRuntimeOptio
       }
       case `POST /workflows/runs/77/advance`: {
         const run = runs[0]!;
+        // A paused run stores the answer and stays on its wait until it is resumed.
+        if (run.status === 'paused') return reply(route, { run });
         runs = [{ ...run, status: 'running', current: null }];
         emit('workflow_run_changed', runs[0]);
         return reply(route, { run: runs[0] });

@@ -10,7 +10,7 @@ import {
 import { createPortal } from 'react-dom';
 
 import { DURATION, EASE_EXPO, surfaceTransition } from '../../lib/motion.js';
-import { useCloseWatcher } from '../../lib/shell/index.js';
+import { useCloseWatcher, usePhoneViewport } from '../../lib/shell/index.js';
 import { usePhoneModalLayer } from './focus-trap.js';
 
 const DISMISS_DISTANCE_PX = 80;
@@ -47,7 +47,8 @@ export interface BottomSheetProps {
  * Reusable phone bottom sheet. Slides up from the bottom on the expo-out curve
  * with zero overshoot, traps and restores focus, blocks pane focus while open,
  * closes on scrim tap, drag-down from the handle or scrolled-to-top body
- * (without fighting inner scroll), and Android back via `CloseWatcher`.
+ * (without fighting inner scroll), and Android back via `CloseWatcher`. It stands
+ * on the keyboard rather than behind it, so a sheet may hold a text field.
  */
 export function BottomSheet({
   open,
@@ -60,6 +61,8 @@ export function BottomSheet({
   children,
 }: BottomSheetProps) {
   const reducedMotion = useReducedMotion() ?? false;
+  const viewport = usePhoneViewport();
+  const visibleHeight = viewport.height === null ? '100dvh' : `${viewport.height}px`;
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -277,7 +280,8 @@ export function BottomSheet({
       {open ? (
         <div
           data-phone-bottom-sheet
-          className="fixed inset-0 z-50 flex flex-col justify-end [-webkit-app-region:no-drag]"
+          style={{ top: viewport.offsetTop, height: visibleHeight }}
+          className="fixed inset-x-0 z-50 flex flex-col justify-end [-webkit-app-region:no-drag]"
         >
           <motion.div
             data-sheet-scrim
@@ -289,7 +293,7 @@ export function BottomSheet({
             onClick={() => {
               if (dismissible) onClose();
             }}
-            className="absolute inset-0 bg-scrim/60 backdrop-blur-[2px]"
+            className="fixed inset-0 bg-scrim/60 backdrop-blur-[2px]"
           />
 
           <motion.div
@@ -311,13 +315,18 @@ export function BottomSheet({
               onPointerUp={finishDrag}
               onPointerCancel={resetDrag}
               style={{
+                maxHeight: viewport.keyboardOpen
+                  ? `calc(${visibleHeight} - var(--safe-top))`
+                  : `calc(${visibleHeight} * 0.85)`,
                 transform: dragOffsetY > 0 ? `translate3d(0, ${dragOffsetY}px, 0)` : undefined,
                 transition:
                   dragging || reducedMotion
                     ? 'none'
                     : `transform ${DURATION.ui}s cubic-bezier(${EASE_EXPO.join(',')})`,
               }}
-              className={`flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-t-lg border-t border-line/28 bg-elevated/95 shadow-lift outline-none backdrop-blur-xl px-safe pb-safe ${className}`}
+              className={`flex w-full flex-col overflow-hidden rounded-t-lg border-t border-line/28 bg-elevated/95 shadow-lift outline-none backdrop-blur-xl px-safe ${
+                viewport.keyboardOpen ? '' : 'pb-safe'
+              } ${className}`}
             >
               <div
                 data-sheet-handle

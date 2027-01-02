@@ -230,7 +230,7 @@ function render(overrides: Partial<WorkflowBarProps> = {}): string {
     onCancel: () => {},
     onRetry: () => {},
     onDismiss: () => {},
-    onAdvance: () => {},
+    onAdvance: () => Promise.resolve(true),
     ...overrides,
   };
   // The provider is the component's real environment, not a concession to the test.
